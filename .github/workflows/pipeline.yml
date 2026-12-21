@@ -1,17 +1,18 @@
-name: Automated Financial Data Pipeline
+name: FinStream CI - Automated Financial Data Pipeline
 
 on:
   schedule:
-    - cron: '0 8 * * *' # Runs every day at 8:00 AM UTC
-  workflow_dispatch:     # Allows you to trigger it manually anytime with a click!
+    # Runs daily at 08:00 UTC (13:30 IST)
+    - cron: '0 8 * * *'
+  workflow_dispatch:
 
 permissions:
-  contents: write        # Grants the action permission to commit files back to repo
+  contents: write
 
 jobs:
   run-pipeline:
     runs-on: ubuntu-latest
-    
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -26,13 +27,45 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          pip install nbconvert
 
-      - name: Run data fetch script
-        run: python fetch_financial_data.ipynb
+      - name: Prepare fresh snapshot path
+        run: |
+          SNAPSHOT="Incoming_Data/market_data_snapshot_$(date -u +%F).csv"
+          rm -f "$SNAPSHOT"
+          echo "SNAPSHOT=$SNAPSHOT" >> "$GITHUB_ENV"
 
-      - name: Commit and push updated data
+      - name: Run data-fetch notebook
+        run: |
+          python -m nbconvert --to script --stdout fetch_financial_data.ipynb > /tmp/fetch_financial_data.py
+          python /tmp/fetch_financial_data.py
+
+      - name: Verify today's market data snapshot
+        run: |
+          if [ ! -s "$SNAPSHOT" ]; then
+            echo "Expected today's market data file was not created: $SNAPSHOT"
+            exit 1
+          fi
+          echo "Found market data snapshot: $SNAPSHOT"
+
+      - name: Process financial market data
+        run: |
+          python scripts/process_market_data.py --input "$SNAPSHOT" --output-dir Processed_Data
+
+      - name: Verify processed outputs
+        run: |
+          test -s Processed_Data/processed_market_data.csv
+          test -s Processed_Data/stock_summary.csv
+          echo "Both processed output files exist and are non-empty."
+
+      - name: Commit and push updated datasets
         run: |
           git config --local user.email "action@github.com"
-          git config --local user.name "GitHub Action Bot"
-          git add Incoming_Data/
-          git diff-index --quiet HEAD || (git commit -m "Auto-update financial data snapshot [skip ci]" && git push)
+          git config --local user.name "GitHub Actions Bot"
+          git add Incoming_Data/ Processed_Data/
+          if git diff --cached --quiet; then
+            echo "No data changes to commit."
+          else
+            git commit -m "Automated market data and analytics update [skip ci]"
+            git push
+          fi
